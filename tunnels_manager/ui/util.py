@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -25,3 +27,24 @@ def clear_box(box: Gtk.Box) -> None:
         following = child.get_next_sibling()
         box.remove(child)
         child = following
+
+
+#: On macOS GTK tracks the pointer over windows that are not active, and showing a tooltip
+#: orders its window to the front: hovering a window that sits behind another one raised
+#: it. There, tooltips only work while the window is the active one.
+TOOLTIPS_RAISE_WINDOW = sys.platform == "darwin"
+
+
+def mute_tooltips(root: Gtk.Widget, muted: bool) -> None:
+    """Switch off every tooltip under root, or switch back on the ones that have text."""
+    pending = [root]
+    while pending:
+        widget = pending.pop()
+        if muted:
+            widget.set_has_tooltip(False)
+        elif widget.get_tooltip_markup():
+            widget.set_has_tooltip(True)
+        child = widget.get_first_child()
+        while child is not None:
+            pending.append(child)
+            child = child.get_next_sibling()

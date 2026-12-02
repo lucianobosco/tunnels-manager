@@ -7,7 +7,9 @@ tested without a display.
 
 from __future__ import annotations
 
+import math
 import shlex
+import time
 from dataclasses import dataclass
 
 from .model import (
@@ -73,6 +75,15 @@ def state_card(tunnel: Tunnel) -> tuple[str, str, str, str]:
     The second line is never empty: an em dash holds the space so the state word cannot
     jump the moment a stopped tunnel starts connecting.
     """
+    if tunnel.retry_at is not None:
+        wait = max(0, math.ceil(tunnel.retry_at - time.time()))
+        reason = tunnel.detail.rstrip(".") or "The tunnel dropped"
+        return (
+            KIND_BUSY,
+            "RECONNECTING",
+            f"in {wait}s",
+            f"{reason}. Reconnecting in {wait}s (attempt {tunnel.retries}).",
+        )
     if tunnel.state == STATE_UP:
         uptime = tunnel.uptime() or "0s"
         return KIND_UP, "ESTABLISHED", uptime, f"Up for {uptime}"

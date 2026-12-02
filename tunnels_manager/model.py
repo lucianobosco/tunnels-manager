@@ -223,6 +223,10 @@ class Tunnel:
     launched_at: float | None = None
     stopping: bool = False
     detail: str = ""
+    #: When a tunnel that was up drops, the next reconnection attempt and how many
+    #: attempts in a row it has taken. None means no reconnection is pending.
+    retry_at: float | None = None
+    retries: int = 0
     log: deque = field(default_factory=lambda: deque(maxlen=LOG_LINES))
 
     # -- presentation ------------------------------------------------------- #
@@ -254,7 +258,12 @@ class Tunnel:
 
     @property
     def active(self) -> bool:
-        return self.state in (STATE_UP, STATE_STARTING)
+        # A tunnel waiting to reconnect is still one the user wants open.
+        return self.state in (STATE_UP, STATE_STARTING) or self.retry_at is not None
+
+    @property
+    def reconnecting(self) -> bool:
+        return self.retry_at is not None
 
     @property
     def connect_host(self) -> str:

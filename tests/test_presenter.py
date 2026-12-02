@@ -91,6 +91,30 @@ def test_state_card_when_failed():
     assert presenter.state_card(tunnel)[3] == "The tunnel failed"
 
 
+def test_state_card_when_reconnecting():
+    tunnel = make("a", "A", 1)
+    tunnel.state = STATE_ERROR
+    tunnel.detail = "Connection closed."
+    tunnel.retries = 2
+    tunnel.retry_at = time.time() + 3.5
+    assert presenter.state_card(tunnel) == (
+        presenter.KIND_BUSY,
+        "RECONNECTING",
+        "in 4s",
+        "Connection closed. Reconnecting in 4s (attempt 2).",
+    )
+
+
+def test_state_card_when_a_reconnection_is_overdue():
+    tunnel = make("a", "A", 1)
+    tunnel.state = STATE_ERROR
+    tunnel.retries = 1
+    tunnel.retry_at = time.time() - 5
+    _, _, second, tooltip = presenter.state_card(tunnel)
+    assert second == "in 0s"
+    assert tooltip.startswith("The tunnel dropped. ")
+
+
 def test_state_card_when_stopped():
     """The second line is an em dash and never empty: the word must not jump when a
     stopped tunnel starts connecting and a counter appears under it."""

@@ -574,15 +574,162 @@ def test_poll_times_out(manager, free_port, fake_tunnel):
     assert any("Timed out" in event for event in events)
 
 
-def test_poll_detects_a_tunnel_that_died_while_up(manager):
+def test_poll_reconnects_a_tunnel_that_dropped_while_up(manager):
     tunnel = manager.tunnels["shop"]
     tunnel.state = STATE_UP
+    tunnel.started_at = time.time() - 5
     tunnel.proc = None
+    tunnel.log.append("Connection closed by the server")
     events: list[str] = []
     manager.on_event = events.append
     manager.poll()
     assert tunnel.state == STATE_ERROR
-    assert any("died" in event for event in events)
+    assert tunnel.reconnecting and tunnel.active
+    assert tunnel.retries == 1
+    assert tunnel.retry_at == pytest.approx(time.time() + manager_module.RETRY_FIRST, abs=1)
+    assert tunnel.started_at is None
+    assert events == [
+        "'Shop' dropped: Connection closed by the server. Reconnecting in 2s.",
+    ]
+
+
+def test_a_flapping_tunnel_keeps_its_backoff(manager):
+    tunnel = manager.tunnels["shop"]
+    tunnel.state = STATE_UP
+    tunnel.started_at = time.time() - 1
+    tunnel.retries = 3
+    manager.poll()
+    assert tunnel.retries == 4
+    assert tunnel.retry_at == pytest.approx(time.time() + 16, abs=1)
+
+
+def test_a_tunnel_that_stayed_up_starts_its_backoff_over(manager):
+    tunnel = manager.tunnels["shop"]
+    tunnel.state = STATE_UP
+    tunnel.started_at = time.time() - manager_module.RETRY_STABLE
+    tunnel.retries = 5
+    manager.poll()
+    assert tunnel.retries == 1
+
+
+def test_the_backoff_is_capped(manager):
+    tunnel = manager.tunnels["shop"]
+    tunnel.retries = 20
+    assert manager._schedule_retry(tunnel) == manager_module.RETRY_MAX
+
+
+def test_poll_waits_for_the_reconnection_time(manager):
+    tunnel = manager.tunnels["shop"]
+    tunnel.state = STATE_ERROR
+    tunnel.retries = 1
+    tunnel.retry_at = time.time() + 30
+    changes: list[int] = []
+    manager.on_change = lambda: changes.append(1)
+    manager.poll()
+    assert tunnel.state == STATE_ERROR
+    assert changes == []
+
+
+def test_poll_relaunches_when_the_time_comes(manager, free_port, fake_tunnel):
+    tunnel = fake_tunnel(free_port)
+    manager.tunnels[tunnel.key] = tunnel
+    tunnel.state = STATE_ERROR
+    tunnel.retries = 1
+    tunnel.retry_at = time.time() - 1
+    tunnel.log.append("why it dropped")
+    changes: list[int] = []
+    manager.on_change = lambda: changes.append(1)
+    manager.poll()
+    assert tunnel.state == STATE_STARTING
+    assert not tunnel.reconnecting
+    assert tunnel.retries == 1
+    assert list(tunnel.log)[:2] == ["why it dropped", "-- reconnecting (attempt 1) --"]
+    assert changes
+    assert wait_for(lambda: tunnel.state == STATE_UP)
+    manager.stop(tunnel)
+    assert tunnel.retries == 0
+
+
+def test_a_reconnection_waits_while_the_port_is_taken(manager, free_port, listener):
+    listener(free_port)
+    tunnel = manager.tunnels["shop"]
+    tunnel.local_port = free_port
+    tunnel.state = STATE_ERROR
+    tunnel.retries = 1
+    tunnel.retry_at = time.time() - 1
+    busy: list[Tunnel] = []
+    manager.on_port_busy = busy.append
+    manager.poll()
+    assert tunnel.state == STATE_ERROR
+    assert tunnel.detail == f"Port {free_port} is still taken."
+    assert tunnel.retries == 2
+    assert tunnel.retry_at is not None and tunnel.retry_at > time.time()
+    assert busy == []
+
+
+def test_a_reconnection_that_cannot_launch_tries_again(manager, free_port):
+    tunnel = manager.tunnels["dashboard"]
+    tunnel.local_port = free_port
+    tunnel.command_line = "definitely-not-a-real-binary --flag"
+    tunnel.state = STATE_ERROR
+    tunnel.retries = 2
+    tunnel.retry_at = time.time() - 1
+    manager.poll()
+    assert "Could not find" in tunnel.detail
+    assert tunnel.retries == 3
+    assert tunnel.reconnecting
+
+
+def test_a_reconnection_that_dies_while_starting_tries_again(manager):
+    tunnel = manager.tunnels["shop"]
+    tunnel.state = STATE_STARTING
+    tunnel.retries = 1
+    tunnel.proc = FakeProc([])
+    tunnel.proc.poll = lambda: 1
+    events: list[str] = []
+    manager.on_event = events.append
+    manager.poll()
+    assert tunnel.state == STATE_ERROR
+    assert tunnel.retries == 2
+    assert tunnel.reconnecting
+    assert events == []
+
+
+def test_a_reconnection_that_times_out_tries_again(manager, free_port, fake_tunnel):
+    tunnel = fake_tunnel(free_port)
+    tunnel.command_line = "sleep 30"
+    manager.tunnels[tunnel.key] = tunnel
+    tunnel.retries = 1
+    manager._launch(tunnel)
+    tunnel.launched_at = time.time() - manager_module.START_TIMEOUT - 1
+    manager.poll()
+    assert tunnel.state == STATE_ERROR
+    assert "Timed out" in tunnel.detail
+    assert tunnel.retries == 2
+    assert tunnel.reconnecting
+
+
+def test_stopping_cancels_a_pending_reconnection(manager):
+    tunnel = manager.tunnels["shop"]
+    tunnel.state = STATE_ERROR
+    tunnel.retries = 2
+    tunnel.retry_at = time.time() + 10
+    manager.stop(tunnel)
+    assert tunnel.state == STATE_DOWN
+    assert not tunnel.active
+    assert (tunnel.retries, tunnel.retry_at) == (0, None)
+
+
+def test_start_leaves_a_pending_reconnection_alone(manager, monkeypatch):
+    tunnel = manager.tunnels["shop"]
+    tunnel.state = STATE_ERROR
+    tunnel.retries = 2
+    tunnel.retry_at = time.time() + 10
+    launched: list[Tunnel] = []
+    monkeypatch.setattr(manager, "_launch", launched.append)
+    manager.start(tunnel)
+    assert launched == []
+    assert tunnel.retries == 2
 
 
 def test_poll_is_quiet_when_nothing_changed(manager):
