@@ -15,7 +15,7 @@ from ..manager import TunnelManager
 from ..model import TYPE_IAP, Tunnel, port_is_free
 from .dialogs import BundleDialog, BundlesDialog, LogWindow, TunnelDialog
 from .rows import TunnelRow
-from .util import clear_box, set_clipboard
+from .util import TOOLTIPS_RAISE_WINDOW, clear_box, mute_tooltips, set_clipboard
 
 #: How often the watchdog runs and the labels refresh.
 TICK_MS = 500
@@ -97,6 +97,8 @@ class MainWindow(Adw.ApplicationWindow):
         manager.on_port_busy = lambda tunnel: GLib.idle_add(self.toast_port_busy, tunnel)
         self.tick_id = GLib.timeout_add(TICK_MS, self.tick)
         self.connect("close-request", self.on_close_request)
+        if TOOLTIPS_RAISE_WINDOW:
+            self.connect("notify::is-active", self.on_active_changed)
 
     @staticmethod
     def content_cap() -> int:
@@ -445,7 +447,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.title_widget.set_subtitle(
             presenter.status_subtitle(self.manager.active_count(), len(self.manager.tunnels))
         )
+        # The rows have just set their tooltips again, which switches them back on.
+        if TOOLTIPS_RAISE_WINDOW and not self.is_active():
+            mute_tooltips(self, True)
         return False
+
+    def on_active_changed(self, *_args) -> None:
+        mute_tooltips(self, not self.is_active())
 
     def update_banner(self) -> None:
         text = presenter.banner_text(self.conflicts)

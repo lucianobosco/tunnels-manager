@@ -27,6 +27,8 @@ processes behind is the actual work. Tunnels Manager does that part:
   fixed: nothing on the row moves as it connects.
 - **Open a row and you see the path** -- this machine, the identity-aware proxy, the far end
   -- with the hop that is being negotiated lit up, and the one that broke marked in red.
+- **A tunnel that drops comes back on its own.** It waits 2 seconds, then 4, 8… up to a
+  minute between attempts, until it is up again or you turn it off.
 - **The port is a button.** Click it and it is on your clipboard.
 - **A round trip you can trust.** While a tunnel is up the app times how long the far end
   takes to answer *through the tunnel*, and says so under a small graph. There is nothing
@@ -89,7 +91,9 @@ PyYAML for its Python, so the installer makes a small venv in
 `~/.local/share/tunnels-manager/venv`. That venv uses Homebrew's PyGObject and gets PyYAML
 from pip. You also get a launcher in `~/.local/bin` and
 `~/Applications/Tunnels Manager.app`, which you can open from Spotlight or keep in the
-Dock. The configuration path is the same as on Linux. To uninstall, delete those three
+Dock. The configuration path is the same as on Linux. On macOS the tooltips only show while
+the window is the active one: GTK raises a window to show one, so hovering it from behind
+another app would bring it to the front. To uninstall, delete those three
 things and the configuration.
 
 An app opened from Finder does not get your terminal's `PATH`, so it would not find
@@ -138,7 +142,8 @@ Keyboard: `Ctrl+N` new tunnel · `Ctrl+R` reload the configuration · `Ctrl+Q` q
 | `STOPPED` | No process |
 | `CONNECTING` | The command started; the local port is not open yet |
 | `ESTABLISHED` + `12m` | Open, and for how long |
-| `FAILED` + a reason | It failed or died; the full text is in the tooltip and in the log |
+| `RECONNECTING` + `in 8s` | It was up and dropped; it opens again on its own. Turn it off to stop trying |
+| `FAILED` + a reason | It did not start; the full text is in the tooltip and in the log |
 
 The second line under the state always exists — an em dash when there is nothing to say —
 so the state never jumps as a tunnel connects. Every column is fixed for the same reason.

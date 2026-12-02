@@ -13,6 +13,7 @@ import pytest
 
 from tunnels_manager import model
 from tunnels_manager.model import (
+    STATE_ERROR,
     STATE_STARTING,
     STATE_UP,
     PortOwner,
@@ -126,6 +127,15 @@ def test_active_states(tunnel):
     assert tunnel.active is True
     tunnel.state = STATE_UP
     assert tunnel.active is True
+
+
+def test_a_pending_reconnection_counts_as_active(tunnel):
+    tunnel.state = STATE_ERROR
+    assert tunnel.active is False
+    assert tunnel.reconnecting is False
+    tunnel.retry_at = 123.0
+    assert tunnel.active is True
+    assert tunnel.reconnecting is True
 
 
 @pytest.mark.parametrize(

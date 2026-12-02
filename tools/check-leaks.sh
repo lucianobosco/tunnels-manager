@@ -36,7 +36,7 @@ fi
 
 # ---- 2. your own list of names -------------------------------------------- #
 if [ -f "$WORDLIST" ]; then
-  patterns=$(grep -vE '^\s*(#|$)' "$WORDLIST" | paste -sd'|')
+  patterns=$(grep -vE '^\s*(#|$)' "$WORDLIST" | paste -sd'|' -)
   if [ -n "$patterns" ]; then
     echo "==> names from $WORDLIST"
     if [ "$MODE" = "--staged" ]; then

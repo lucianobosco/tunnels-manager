@@ -38,6 +38,12 @@ KILL_SETTLE = 0.4
 #: Restarting: how long to wait for the old process to let go of the port.
 RESTART_WAIT_STEPS = 40
 RESTART_WAIT_SLEEP = 0.05
+#: Reconnecting a tunnel that dropped: the first wait in seconds, doubled on every failed
+#: attempt up to the cap. It keeps trying until the user turns the tunnel off.
+RETRY_FIRST = 2
+RETRY_MAX = 60
+#: A tunnel that had been up at least this long before dropping starts its backoff over.
+RETRY_STABLE = 60
 
 
 #: Lets gcloud see the interpreter's site-packages, so it finds NumPy and stops masking
@@ -211,7 +217,10 @@ class TunnelManager:
     def start(self, tunnel: Tunnel) -> None:
         if tunnel.active:
             return
+        tunnel.retries = 0
+        self._launch(tunnel)
 
+    def _launch(self, tunnel: Tunnel) -> None:
         argv = tunnel.command()
         if not argv or not shutil.which(argv[0]):
             binary = argv[0] if argv else "(empty)"
@@ -242,7 +251,11 @@ class TunnelManager:
             self.on_change()
             return
 
-        tunnel.log.clear()
+        if not tunnel.retries:
+            tunnel.log.clear()
+        else:
+            # Keep the lines that say why it dropped: they are the interesting ones.
+            tunnel.log.append(f"-- reconnecting (attempt {tunnel.retries}) --")
         tunnel.detail = ""
         tunnel.stopping = False
         tunnel.started_at = None
@@ -312,6 +325,8 @@ class TunnelManager:
             threading.Thread(target=self._reap, args=(proc,), daemon=True).start()
         tunnel.proc = None
         tunnel.state = STATE_DOWN
+        tunnel.retry_at = None
+        tunnel.retries = 0
         tunnel.started_at = None
         tunnel.launched_at = None
         tunnel.detail = ""
@@ -371,35 +386,70 @@ class TunnelManager:
     # -- watchdog ----------------------------------------------------------- #
 
     def poll(self) -> None:
-        """Refresh states: detect the port opening, crashes and timeouts."""
+        """Refresh states: detect the port opening, crashes, timeouts and reconnections."""
         changed = False
         for tunnel in list(self.tunnels.values()):
             proc = tunnel.proc
             if tunnel.state == STATE_STARTING:
                 if proc is not None and proc.poll() is not None:
-                    tunnel.state = STATE_ERROR
-                    tunnel.detail = tunnel.detail or tunnel.last_meaningful_line()
                     tunnel.proc = None
-                    self.on_event(f"'{tunnel.label}' did not start: {tunnel.detail}")
+                    detail = tunnel.detail or tunnel.last_meaningful_line()
+                    self._start_failed(tunnel, detail, f"'{tunnel.label}' did not start: {detail}")
                     changed = True
                 elif not port_is_free(tunnel.local_host, tunnel.local_port):
                     tunnel.state = STATE_UP
                     tunnel.started_at = time.time()
                     changed = True
                 elif tunnel.launched_at and time.time() - tunnel.launched_at > START_TIMEOUT:
-                    tunnel.detail = tunnel.detail or "Timed out waiting for the port to open."
-                    detail = tunnel.detail
+                    detail = tunnel.detail or "Timed out waiting for the port to open."
+                    retries = tunnel.retries
                     self.stop(tunnel, quiet=True)
-                    tunnel.state = STATE_ERROR
-                    tunnel.detail = detail
-                    self.on_event(f"'{tunnel.label}': {detail}")
+                    tunnel.retries = retries
+                    self._start_failed(tunnel, detail, f"'{tunnel.label}': {detail}")
                     changed = True
             elif tunnel.state == STATE_UP and (proc is None or proc.poll() is not None):
-                tunnel.state = STATE_ERROR
-                tunnel.detail = tunnel.detail or tunnel.last_meaningful_line()
+                detail = tunnel.detail or tunnel.last_meaningful_line()
+                if tunnel.started_at and time.time() - tunnel.started_at >= RETRY_STABLE:
+                    tunnel.retries = 0
                 tunnel.proc = None
-                tunnel.started_at = None
-                self.on_event(f"'{tunnel.label}' died: {tunnel.detail}")
+                tunnel.state = STATE_ERROR
+                tunnel.detail = detail
+                delay = self._schedule_retry(tunnel)
+                self.on_event(f"'{tunnel.label}' dropped: {detail}. Reconnecting in {delay}s.")
+                changed = True
+            elif tunnel.retry_at is not None and time.time() >= tunnel.retry_at:
+                self._retry(tunnel)
                 changed = True
         if changed:
             self.on_change()
+
+    def _start_failed(self, tunnel: Tunnel, detail: str, message: str) -> None:
+        """A launch that never opened its port: a reconnection tries again, a start says so."""
+        tunnel.state = STATE_ERROR
+        tunnel.detail = detail
+        if tunnel.retries:
+            self._schedule_retry(tunnel)
+        else:
+            self.on_event(message)
+
+    def _schedule_retry(self, tunnel: Tunnel) -> int:
+        """Set the next reconnection attempt. Returns how many seconds away it is."""
+        tunnel.retries += 1
+        delay = min(RETRY_FIRST * 2 ** (tunnel.retries - 1), RETRY_MAX)
+        tunnel.retry_at = time.time() + delay
+        tunnel.started_at = None
+        tunnel.launched_at = None
+        return delay
+
+    def _retry(self, tunnel: Tunnel) -> None:
+        """One reconnection attempt. Whatever stops it from launching schedules the next."""
+        tunnel.retry_at = None
+        if port_is_free(tunnel.local_host, tunnel.local_port):
+            self._launch(tunnel)
+        else:
+            # Usually the dropped process has not let go yet. Asking the user to free the
+            # port on every attempt would be noise: the next attempt checks again.
+            tunnel.state = STATE_ERROR
+            tunnel.detail = f"Port {tunnel.local_port} is still taken."
+        if tunnel.state == STATE_ERROR:
+            self._schedule_retry(tunnel)

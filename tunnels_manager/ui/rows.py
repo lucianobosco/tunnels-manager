@@ -475,7 +475,9 @@ class TunnelRow(Gtk.ListBoxRow):
         self.state_label.set_text(word)
         self.state_label.set_tooltip_text(tooltip or None)
         self.substate_label.set_text(second)
-        self.conn_state.set_text("\u2713 established" if tunnel.active else "")
+        self.conn_state.set_text(
+            "\u2713 established" if tunnel.active and not tunnel.reconnecting else ""
+        )
         # The path says what is happening on it: packets only while the handshake runs,
         # a lit line once it is up, and the broken hop marked when it fails.
         left, right = {
